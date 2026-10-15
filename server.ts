@@ -50,6 +50,38 @@ const kv = (process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN)
     ? new Redis({ url: process.env.UPSTASH_REDIS_REST_URL, token: process.env.UPSTASH_REDIS_REST_TOKEN })
     : null;
 
+let lastTeslaStats: TeslaStats | null = null;
+let lastTeslaStatsTime = 0;
+
+async function saveCachedTeslaStats(stats: TeslaStats): Promise<void> {
+    lastTeslaStats = stats;
+    lastTeslaStatsTime = Date.now();
+    if (kv) {
+        try {
+            await kv.set('tesla_cached_stats', JSON.stringify(stats));
+        } catch (e) {
+            console.error("Failed to save cached Tesla stats to KV:", e);
+        }
+    }
+}
+
+async function loadCachedTeslaStats(): Promise<TeslaStats | null> {
+    if (lastTeslaStats) return lastTeslaStats;
+    if (kv) {
+        try {
+            const raw = await kv.get('tesla_cached_stats');
+            if (raw) {
+                const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                lastTeslaStats = data;
+                return data;
+            }
+        } catch (e) {
+            console.error("Failed to load cached Tesla stats from KV:", e);
+        }
+    }
+    return null;
+}
+
 async function saveTokens() {
     const data = {
         accessToken: teslaAccessToken,
@@ -310,7 +342,9 @@ async function fetchYesterdaySolarStats(token: string, targetDateStr?: string): 
     }
 }
 
-async function fetchTeslaStats(): Promise<TeslaStats> {
+async function fetchTeslaStats(forceWake: boolean = false): Promise<TeslaStats> {
+    await loadCachedTeslaStats();
+
     const now = new Date().getTime();
     if (!teslaAccessToken || (teslaTokenExpiry && now >= teslaTokenExpiry - (5 * 60 * 1000))) {
         await loadTokens();
@@ -332,7 +366,7 @@ async function fetchTeslaStats(): Promise<TeslaStats> {
     try {
         const headers = { 'Authorization': `Bearer ${teslaAccessToken}` };
 
-        // 1. Get the list of vehicles to find the ID of the first one
+        // 1. Get the list of vehicles (hits Tesla servers only, does NOT wake the car)
         const vehiclesResponse = await axios.get(`${TESLA_API_BASE_URL}/api/1/vehicles`, { headers });
 
         if (!vehiclesResponse.data.response || vehiclesResponse.data.response.length === 0) {
@@ -341,10 +375,34 @@ async function fetchTeslaStats(): Promise<TeslaStats> {
 
         const vehicle = vehiclesResponse.data.response[0];
         const vehicleId = vehicle.id_s || vehicle.id?.toString();
+        const vehicleState = vehicle.state;
 
-        // If vehicle is asleep or offline, attempt a wake-up and wait until it is online
-        if (vehicle.state === 'asleep' || vehicle.state === 'offline') {
-            console.log(`Tesla vehicle is currently ${vehicle.state}. Sending wake_up command...`);
+        // If vehicle is asleep or offline and no explicit forceWake is requested:
+        // Do NOT wake the car! Return cached stats so it remains in deep sleep.
+        if (vehicleState === 'asleep' || vehicleState === 'offline') {
+            if (!forceWake) {
+                console.log(`Tesla vehicle is ${vehicleState}. Serving cached data to avoid vampire drain.`);
+                if (lastTeslaStats) {
+                    return {
+                        ...lastTeslaStats,
+                        chargingState: vehicleState === 'asleep' ? 'Asleep' : 'Offline',
+                        isCharging: false,
+                        chargerPowerkW: 0,
+                        chargerWattage: 0
+                    };
+                }
+                return {
+                    batteryLevel: 0,
+                    chargingState: vehicleState === 'asleep' ? 'Asleep' : 'Offline',
+                    isCharging: false,
+                    chargerPowerkW: 0,
+                    chargerWattage: 0,
+                    chargeRateMiles: 0,
+                    timeToFullCharge: 0
+                };
+            }
+
+            console.log(`Explicit force wake requested for Tesla vehicle (${vehicleState})...`);
             try {
                 await axios.post(`${TESLA_API_BASE_URL}/api/1/vehicles/${vehicleId}/wake_up`, {}, { headers });
                 // Poll every 3 seconds for up to 15 seconds until online
@@ -360,6 +418,14 @@ async function fetchTeslaStats(): Promise<TeslaStats> {
             }
         }
 
+        // If vehicle is online but NOT charging, don't query vehicle_data more often than every 10 minutes
+        // This allows the vehicle's 10-15 minute inactivity timer to elapse so it can enter deep sleep.
+        const TEN_MINUTES = 10 * 60 * 1000;
+        if (!forceWake && lastTeslaStats && (Date.now() - lastTeslaStatsTime < TEN_MINUTES) && !lastTeslaStats.isCharging) {
+            console.log("Tesla vehicle is online and idle. Serving cached stats to allow sleep timer to progress.");
+            return lastTeslaStats;
+        }
+
         // 2. Get charge state data: query vehicle_data with fallback
         let chargeState: TeslaChargeState | null = null;
         try {
@@ -372,6 +438,10 @@ async function fetchTeslaStats(): Promise<TeslaStats> {
             }
         } catch (dataErr: any) {
             console.warn("Direct vehicle_data request failed:", dataErr.response?.data || dataErr.message);
+            if (lastTeslaStats) {
+                console.log("Returning cached Tesla stats after vehicle_data error.");
+                return lastTeslaStats;
+            }
             // Fallback retry
             await new Promise(r => setTimeout(r, 2000));
             const retryRes = await axios.get(
@@ -382,6 +452,7 @@ async function fetchTeslaStats(): Promise<TeslaStats> {
         }
 
         if (!chargeState) {
+            if (lastTeslaStats) return lastTeslaStats;
             throw new Error("Unable to retrieve Tesla charge_state from vehicle data.");
         }
 
@@ -396,7 +467,7 @@ async function fetchTeslaStats(): Promise<TeslaStats> {
 
         const isCharging = chargeState.charging_state === 'Charging';
 
-        return {
+        const statsResult: TeslaStats = {
             batteryLevel: chargeState.battery_level,
             chargingState: chargeState.charging_state,
             isCharging: isCharging,
@@ -405,6 +476,9 @@ async function fetchTeslaStats(): Promise<TeslaStats> {
             chargeRateMiles: chargeState.charge_rate ?? 0,
             timeToFullCharge: chargeState.time_to_full_charge ?? 0
         };
+
+        await saveCachedTeslaStats(statsResult);
+        return statsResult;
 
     } catch (error) {
         const axiosError = error as AxiosError;
@@ -612,7 +686,9 @@ app.get('/api/solar-yesterday', ensureBeemAuthenticated, async (req: Request, re
 
 app.get('/api/tesla-stats', async (req: Request, res: Response) => {
     try {
-        const stats = await fetchTeslaStats();
+        const forceWake = req.query.wake === 'true';
+        const stats = await fetchTeslaStats(forceWake);
+        res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
         res.json(stats);
     } catch (error) {
         res.status(500).json({ error: (error as Error).message });
