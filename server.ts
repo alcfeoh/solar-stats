@@ -28,8 +28,8 @@ const WALLBOX_CHARGER_ID: string = "01HZRPJ0BWSH8QS0H6MRM6HWKM";
 const WALLBOX_API_BASE_URL: string = "https://api.wall-box.com";
 
 // Tesla OAuth Credentials
-const TESLA_CLIENT_ID: string = "608deebb4e0f-4e24-99c4-d9f42d7e9027";
-const TESLA_CLIENT_SECRET: string = "ta-secret.!QeLKE5I5fdI+x39";
+const TESLA_CLIENT_ID: string = process.env.TESLA_CLIENT_ID || "608deebb4e0f-4e24-99c4-d9f42d7e9027";
+const TESLA_CLIENT_SECRET: string = process.env.TESLA_CLIENT_SECRET || "ta-secret.!QeLKE5I5fdI+x39";
 const TESLA_REDIRECT_URI: string = "http://localhost:3000/loggedin";
 // Fleet API NA: https://fleet-api.prd.na.vn.cloud.tesla.com
 // Fleet API EU: https://fleet-api.prd.eu.vn.cloud.tesla.com
