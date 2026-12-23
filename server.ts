@@ -41,13 +41,47 @@ let teslaRefreshToken: string | null = null;
 let teslaTokenExpiry: number | null = null;
 
 import { Redis } from '@upstash/redis';
+import { Firestore } from '@google-cloud/firestore';
 
-// Optional persistent KV store (Upstash Redis / Vercel KV)
-// Set KV_REST_API_URL & KV_REST_API_TOKEN in Vercel to activate automated cloud token persistence.
-const kv = (process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN)
+interface KvStore {
+    get(key: string): Promise<unknown>;
+    set(key: string, value: string, opts?: { ex?: number }): Promise<unknown>;
+}
+
+function createFirestoreKv(): KvStore {
+    const db = new Firestore();
+    const col = db.collection('solar_kv');
+    return {
+        async get(key: string) {
+            const snap = await col.doc(key).get();
+            if (!snap.exists) return null;
+            const data = snap.data();
+            if (!data) return null;
+            if (typeof data.expiresAt === 'number' && Date.now() > data.expiresAt) {
+                return null;
+            }
+            return data.value ?? null;
+        },
+        async set(key: string, value: string, opts?: { ex?: number }) {
+            const payload: { value: string; updatedAt: number; expiresAt?: number } = {
+                value,
+                updatedAt: Date.now(),
+            };
+            if (opts?.ex) {
+                payload.expiresAt = Date.now() + opts.ex * 1000;
+            }
+            await col.doc(key).set(payload);
+        },
+    };
+}
+
+// Persistent KV store: uses Upstash Redis if configured, otherwise Google Cloud Firestore on Cloud Run.
+const kv: KvStore | null = (process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN)
     ? new Redis({ url: process.env.KV_REST_API_URL, token: process.env.KV_REST_API_TOKEN })
     : (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN)
     ? new Redis({ url: process.env.UPSTASH_REDIS_REST_URL, token: process.env.UPSTASH_REDIS_REST_TOKEN })
+    : (process.env.K_SERVICE || process.env.GOOGLE_CLOUD_PROJECT || process.env.USE_FIRESTORE === 'true')
+    ? createFirestoreKv()
     : null;
 
 let lastTeslaStats: TeslaStats | null = null;

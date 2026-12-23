@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@ecoflow-api/rest-client": "^0.3.0",
+    "@google-cloud/firestore": "^9.4.1",
     "@upstash/redis": "^1.39.0",
     "axios": "^1.7.2",
     "cors": "^2.8.5",
