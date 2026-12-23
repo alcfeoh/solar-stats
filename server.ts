@@ -7,7 +7,7 @@ import { RestClient } from '@ecoflow-api/rest-client';
 import { BeemGlobalDeviceStats, BeemStatsResponse, BeemYesterdayStats, EnedisStats, PeugeotStats, TeslaChargeState, TeslaStats, WallboxStats } from './types';
 
 const app = express();
-const port: number = 3000;
+const port: number = Number(process.env.PORT) || 3000;
 
 app.use(cors());
 
@@ -998,8 +998,12 @@ app.get('/api/enedis-stats', async (req: Request, res: Response) => {
 });
 
 app.get('/.well-known/appspecific/com.tesla.3p.public-key.pem', (req: Request, res: Response) => {
-    const keyPath = path.join(__dirname, '.well-known', 'appspecific', 'com.tesla.3p.public-key.pem');
-    if (fs.existsSync(keyPath)) {
+    const candidates = [
+        path.join(__dirname, '.well-known', 'appspecific', 'com.tesla.3p.public-key.pem'),
+        path.join(process.cwd(), '.well-known', 'appspecific', 'com.tesla.3p.public-key.pem'),
+    ];
+    const keyPath = candidates.find(p => fs.existsSync(p));
+    if (keyPath) {
         res.setHeader('Content-Type', 'text/plain');
         res.sendFile(keyPath);
     } else {
