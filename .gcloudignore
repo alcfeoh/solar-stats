@@ -10,3 +10,5 @@ coverage/
 *.tsbuildinfo
 test-enedis-api.ts
 test-xsense-api.ts
+test-tahoma-api.ts
+

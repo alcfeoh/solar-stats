@@ -4,8 +4,9 @@ import * as path from 'path';
 import axios, { AxiosError } from 'axios';
 import cors from 'cors';
 import { RestClient } from '@ecoflow-api/rest-client';
-import { BeemGlobalDeviceStats, BeemStatsResponse, BeemYesterdayStats, EnedisStats, PeugeotStats, TeslaChargeState, TeslaStats, WallboxStats, XSenseStats } from './types';
+import { BeemGlobalDeviceStats, BeemStatsResponse, BeemYesterdayStats, EnedisStats, PeugeotStats, TahomaStats, TeslaChargeState, TeslaStats, WallboxStats, XSenseStats } from './types';
 import { XSenseClient } from './xsense';
+import { TahomaClient } from './tahoma';
 
 const app = express();
 const port: number = Number(process.env.PORT) || 3000;
@@ -1090,6 +1091,71 @@ app.get('/api/xsense-stats', async (req: Request, res: Response) => {
         const includeAll = req.query.all === 'true';
         const forceRefresh = req.query.refresh === 'true';
         const stats = await fetchXSenseStats(includeAll, forceRefresh);
+        res.json(stats);
+    } catch (error) {
+        const msg = (error as Error).message;
+        const status = msg.includes('not configured') ? 503 : 500;
+        res.status(status).json({ error: msg });
+    }
+});
+
+// --- Somfy TaHoma Switch (Temperatures, Shutters, Garage Door) ---
+const SOMFY_EMAIL: string = process.env.SOMFY_EMAIL || '';
+const SOMFY_PASSWORD: string = process.env.SOMFY_PASSWORD || '';
+const TAHOMA_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+
+let tahomaClient: TahomaClient | null = null;
+let tahomaCache: { timestamp: number; data: TahomaStats } | null = null;
+
+function getTahomaClient(): TahomaClient {
+    if (!SOMFY_EMAIL || !SOMFY_PASSWORD) {
+        throw new Error('Somfy TaHoma credentials not configured. Set SOMFY_EMAIL and SOMFY_PASSWORD environment variables.');
+    }
+    if (!tahomaClient) {
+        tahomaClient = new TahomaClient(SOMFY_EMAIL, SOMFY_PASSWORD);
+    }
+    return tahomaClient;
+}
+
+async function fetchTahomaStats(forceRefresh = false): Promise<TahomaStats> {
+    const now = Date.now();
+    if (!forceRefresh && tahomaCache && (now - tahomaCache.timestamp) < TAHOMA_CACHE_TTL_MS) {
+        return tahomaCache.data;
+    }
+
+    const kvKey = 'tahoma_stats';
+    if (!forceRefresh && kv) {
+        try {
+            const raw = await kv.get(kvKey);
+            if (raw) {
+                const parsed: TahomaStats = typeof raw === 'string' ? JSON.parse(raw) : (raw as TahomaStats);
+                tahomaCache = { timestamp: now, data: parsed };
+                return parsed;
+            }
+        } catch (e) {
+            console.warn('Failed to read TaHoma cache from KV:', e);
+        }
+    }
+
+    const client = getTahomaClient();
+    const stats = await client.fetchStats();
+
+    tahomaCache = { timestamp: now, data: stats };
+    if (kv && (stats.temperatures.length > 0 || stats.shutters.length > 0 || stats.garageDoors.length > 0)) {
+        try {
+            await kv.set(kvKey, JSON.stringify(stats), { ex: Math.floor(TAHOMA_CACHE_TTL_MS / 1000) });
+        } catch (e) {
+            console.warn('Failed to write TaHoma cache to KV:', e);
+        }
+    }
+
+    return stats;
+}
+
+app.get('/api/tahoma-stats', async (req: Request, res: Response) => {
+    try {
+        const forceRefresh = req.query.refresh === 'true';
+        const stats = await fetchTahomaStats(forceRefresh);
         res.json(stats);
     } catch (error) {
         const msg = (error as Error).message;

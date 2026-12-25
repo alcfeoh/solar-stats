@@ -123,3 +123,35 @@ export interface XSenseStats {
     sensors: XSenseSensor[];
     error?: string;
 }
+
+export interface TahomaTemperatureSensor {
+    id: string;
+    name: string;
+    temperature: number;
+    online: boolean;
+    batteryLevel?: string;
+}
+
+export interface TahomaShutter {
+    id: string;
+    name: string;
+    closure: number; // 0 = open, 100 = closed
+    openClosed: 'open' | 'closed' | 'unknown';
+    online: boolean;
+}
+
+export interface TahomaGarageDoor {
+    id: string;
+    name: string;
+    openClosed: 'open' | 'closed' | 'unknown';
+    online: boolean;
+}
+
+export interface TahomaStats {
+    fetchedAt: string;
+    temperatures: TahomaTemperatureSensor[];
+    shutters: TahomaShutter[];
+    garageDoors: TahomaGarageDoor[];
+    error?: string;
+}
+
