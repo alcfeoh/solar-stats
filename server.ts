@@ -1105,7 +1105,7 @@ app.get('/api/xsense-stats', async (req: Request, res: Response) => {
 // --- Somfy TaHoma Switch (Temperatures, Shutters, Garage Door) ---
 const SOMFY_EMAIL: string = process.env.SOMFY_EMAIL || '';
 const SOMFY_PASSWORD: string = process.env.SOMFY_PASSWORD || '';
-const TAHOMA_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const TAHOMA_CACHE_TTL_MS = 10 * 1000; // 10 seconds
 
 let tahomaClient: TahomaClient | null = null;
 let tahomaCache: { timestamp: number; data: TahomaStats } | null = null;
@@ -1132,8 +1132,11 @@ async function fetchTahomaStats(forceRefresh = false): Promise<TahomaStats> {
             const raw = await kv.get(kvKey);
             if (raw) {
                 const parsed: TahomaStats = typeof raw === 'string' ? JSON.parse(raw) : (raw as TahomaStats);
-                tahomaCache = { timestamp: now, data: parsed };
-                return parsed;
+                const fetchedMs = Date.parse(parsed.fetchedAt);
+                if (Number.isFinite(fetchedMs) && (now - fetchedMs) < TAHOMA_CACHE_TTL_MS) {
+                    tahomaCache = { timestamp: fetchedMs, data: parsed };
+                    return parsed;
+                }
             }
         } catch (e) {
             console.warn('Failed to read TaHoma cache from KV:', e);
@@ -1236,8 +1239,13 @@ app.post('/api/tahoma/execute', requireAuthorizedUser, async (req: Request, res:
             closure: body.closure,
         });
 
-        // Invalidate in-memory cache so the next refresh reflects updated positions
+        // Invalidate in-memory and KV cache so the next refresh reflects updated positions
         tahomaCache = null;
+        if (kv) {
+            await kv.set('tahoma_stats', JSON.stringify({ fetchedAt: new Date(0).toISOString() }), { ex: 1 }).catch((e: unknown) => {
+                console.warn('Failed to invalidate TaHoma cache in KV:', e);
+            });
+        }
 
         res.json(result);
     } catch (error) {
