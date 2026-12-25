@@ -9,3 +9,4 @@ coverage/
 *.d.ts
 *.tsbuildinfo
 test-enedis-api.ts
+test-xsense-api.ts
