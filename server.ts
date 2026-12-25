@@ -4,14 +4,17 @@ import * as path from 'path';
 import axios, { AxiosError } from 'axios';
 import cors from 'cors';
 import { RestClient } from '@ecoflow-api/rest-client';
-import { BeemGlobalDeviceStats, BeemStatsResponse, BeemYesterdayStats, EnedisStats, PeugeotStats, TahomaStats, TeslaChargeState, TeslaStats, WallboxStats, XSenseStats } from './types';
+import { BeemGlobalDeviceStats, BeemStatsResponse, BeemYesterdayStats, EnedisStats, PeugeotStats, TahomaCommandName, TahomaExecuteRequest, TahomaStats, TeslaChargeState, TeslaStats, WallboxStats, XSenseStats } from './types';
 import { XSenseClient } from './xsense';
 import { TahomaClient } from './tahoma';
+import { getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 
 const app = express();
 const port: number = Number(process.env.PORT) || 3000;
 
 app.use(cors());
+app.use(express.json());
 
 // --- IMPORTANT ---
 // Replace with your actual Beem Energy credentials.
@@ -1160,6 +1163,90 @@ app.get('/api/tahoma-stats', async (req: Request, res: Response) => {
     } catch (error) {
         const msg = (error as Error).message;
         const status = msg.includes('not configured') ? 503 : 500;
+        res.status(status).json({ error: msg });
+    }
+});
+
+// --- Firebase Auth verification for protected control endpoints ---
+const FIREBASE_PROJECT_ID = process.env.GOOGLE_CLOUD_PROJECT || 'solar-stats-app-2026';
+const ALLOWED_CONTROL_EMAILS = (process.env.ALLOWED_CONTROL_EMAILS || 'achautard@gmail.com')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+
+if (getApps().length === 0) {
+    initializeApp({
+        projectId: FIREBASE_PROJECT_ID,
+    });
+}
+
+async function requireAuthorizedUser(req: Request, res: Response, next: NextFunction): Promise<void> {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentification Google requise.' });
+        return;
+    }
+
+    const idToken = authHeader.slice('Bearer '.length).trim();
+    if (!idToken) {
+        res.status(401).json({ error: 'Jeton d\'authentification manquant.' });
+        return;
+    }
+
+    try {
+        const decoded = await getAuth().verifyIdToken(idToken);
+        const email = decoded.email?.toLowerCase();
+        if (!email || !decoded.email_verified || !ALLOWED_CONTROL_EMAILS.includes(email)) {
+            res.status(403).json({ error: 'Compte non autorisé à piloter les équipements.' });
+            return;
+        }
+        next();
+    } catch (err) {
+        console.warn('Firebase ID token verification failed:', (err as Error).message);
+        res.status(401).json({ error: 'Session expirée ou jeton invalide. Veuillez vous reconnecter.' });
+    }
+}
+
+const VALID_TAHOMA_COMMANDS = new Set<TahomaCommandName>([
+    'open',
+    'close',
+    'stop',
+    'my',
+    'partial',
+    'setClosure',
+]);
+
+app.post('/api/tahoma/execute', requireAuthorizedUser, async (req: Request, res: Response) => {
+    try {
+        const body = (req.body ?? {}) as Partial<TahomaExecuteRequest>;
+        if (!body.command || !VALID_TAHOMA_COMMANDS.has(body.command)) {
+            res.status(400).json({ error: 'Commande TaHoma invalide.' });
+            return;
+        }
+        if (!body.target && (!Array.isArray(body.deviceIds) || body.deviceIds.length === 0)) {
+            res.status(400).json({ error: 'Cible (target ou deviceIds) requise.' });
+            return;
+        }
+
+        const client = getTahomaClient();
+        const result = await client.executeCommand({
+            target: body.target,
+            deviceIds: body.deviceIds,
+            command: body.command,
+            closure: body.closure,
+        });
+
+        // Invalidate in-memory cache so the next refresh reflects updated positions
+        tahomaCache = null;
+
+        res.json(result);
+    } catch (error) {
+        const msg = (error as Error).message;
+        const status = msg.includes('not configured')
+            ? 503
+            : msg.includes('non supportée') || msg.includes('requis') || msg.includes('Aucun équipement')
+              ? 400
+              : 500;
         res.status(status).json({ error: msg });
     }
 });

@@ -27,6 +27,7 @@
     "amazon-cognito-identity-js": "^10.1.0",
     "axios": "^1.7.2",
     "cors": "^2.8.5",
-    "express": "^4.19.2"
+    "express": "^4.19.2",
+    "firebase-admin": "^14.7.0"
   }
 }

@@ -145,6 +145,8 @@ export interface TahomaGarageDoor {
     name: string;
     openClosed: 'open' | 'closed' | 'unknown';
     online: boolean;
+    partialAliasId?: string;
+    isPartial?: boolean;
 }
 
 export interface TahomaStats {
@@ -153,5 +155,22 @@ export interface TahomaStats {
     shutters: TahomaShutter[];
     garageDoors: TahomaGarageDoor[];
     error?: string;
+}
+
+export type TahomaCommandName = 'open' | 'close' | 'stop' | 'my' | 'partial' | 'setClosure';
+
+export interface TahomaExecuteRequest {
+    target?: 'upstairs' | 'all-shutters' | 'garage';
+    deviceIds?: string[];
+    command: TahomaCommandName;
+    closure?: number;
+}
+
+export interface TahomaExecuteResponse {
+    execId: string;
+    label: string;
+    command: TahomaCommandName;
+    deviceCount: number;
+    deviceNames: string[];
 }
 
