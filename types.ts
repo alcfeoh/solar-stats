@@ -98,3 +98,28 @@ export interface EnedisStats {
     error?: string;
 }
 
+export interface XSenseSensor {
+    id: string;
+    sn: string;
+    name: string;
+    model: string;
+    houseId: string;
+    houseName: string;
+    stationSn: string;
+    stationName: string;
+    roomId?: string;
+    roomName?: string;
+    online: boolean;
+    temperature?: number;
+    humidity?: number;
+    batteryLevel?: number;
+    batteryPercent?: number;
+    rfLevel?: number;
+    lastUpdate?: string;
+}
+
+export interface XSenseStats {
+    fetchedAt: string;
+    sensors: XSenseSensor[];
+    error?: string;
+}

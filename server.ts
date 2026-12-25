@@ -4,7 +4,8 @@ import * as path from 'path';
 import axios, { AxiosError } from 'axios';
 import cors from 'cors';
 import { RestClient } from '@ecoflow-api/rest-client';
-import { BeemGlobalDeviceStats, BeemStatsResponse, BeemYesterdayStats, EnedisStats, PeugeotStats, TeslaChargeState, TeslaStats, WallboxStats } from './types';
+import { BeemGlobalDeviceStats, BeemStatsResponse, BeemYesterdayStats, EnedisStats, PeugeotStats, TeslaChargeState, TeslaStats, WallboxStats, XSenseStats } from './types';
+import { XSenseClient } from './xsense';
 
 const app = express();
 const port: number = Number(process.env.PORT) || 3000;
@@ -1028,6 +1029,72 @@ app.get('/api/enedis-stats', async (req: Request, res: Response) => {
         res.json(stats);
     } catch (error) {
         res.status(500).json({ error: (error as Error).message });
+    }
+});
+
+// --- X-Sense Temperature & Humidity Sensors ---
+const XSENSE_EMAIL: string = process.env.XSENSE_SECONDARY_EMAIL || process.env.XSENSE_EMAIL || '';
+const XSENSE_PASSWORD: string = process.env.XSENSE_PASSWORD || '';
+const XSENSE_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+
+let xsenseClient: XSenseClient | null = null;
+let xsenseCache: { timestamp: number; includeAll: boolean; data: XSenseStats } | null = null;
+
+function getXSenseClient(): XSenseClient {
+    if (!XSENSE_EMAIL || !XSENSE_PASSWORD) {
+        throw new Error('X-Sense credentials not configured. Set XSENSE_EMAIL and XSENSE_PASSWORD environment variables (recommended: use a dedicated secondary X-Sense account).');
+    }
+    if (!xsenseClient) {
+        xsenseClient = new XSenseClient(XSENSE_EMAIL, XSENSE_PASSWORD);
+    }
+    return xsenseClient;
+}
+
+async function fetchXSenseStats(includeAll = false, forceRefresh = false): Promise<XSenseStats> {
+    const now = Date.now();
+    if (!forceRefresh && xsenseCache && xsenseCache.includeAll === includeAll && (now - xsenseCache.timestamp) < XSENSE_CACHE_TTL_MS) {
+        return xsenseCache.data;
+    }
+
+    const kvKey = includeAll ? 'xsense_stats_all' : 'xsense_stats';
+    if (!forceRefresh && kv) {
+        try {
+            const raw = await kv.get(kvKey);
+            if (raw) {
+                const parsed: XSenseStats = typeof raw === 'string' ? JSON.parse(raw) : (raw as XSenseStats);
+                xsenseCache = { timestamp: now, includeAll, data: parsed };
+                return parsed;
+            }
+        } catch (e) {
+            console.warn('Failed to read X-Sense cache from KV:', e);
+        }
+    }
+
+    const client = getXSenseClient();
+    const stats = await client.fetchSensors(includeAll);
+
+    xsenseCache = { timestamp: now, includeAll, data: stats };
+    if (kv && stats.sensors.length > 0) {
+        try {
+            await kv.set(kvKey, JSON.stringify(stats), { ex: Math.floor(XSENSE_CACHE_TTL_MS / 1000) });
+        } catch (e) {
+            console.warn('Failed to write X-Sense cache to KV:', e);
+        }
+    }
+
+    return stats;
+}
+
+app.get('/api/xsense-stats', async (req: Request, res: Response) => {
+    try {
+        const includeAll = req.query.all === 'true';
+        const forceRefresh = req.query.refresh === 'true';
+        const stats = await fetchXSenseStats(includeAll, forceRefresh);
+        res.json(stats);
+    } catch (error) {
+        const msg = (error as Error).message;
+        const status = msg.includes('not configured') ? 503 : 500;
+        res.status(status).json({ error: msg });
     }
 });
 
